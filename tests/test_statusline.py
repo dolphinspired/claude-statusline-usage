@@ -1,14 +1,14 @@
 """
-Unit tests for src/statusline-command.sh.
+Unit tests for src/statusline.sh.
 
-Run with: make test-unit
+Run with: make test
 """
 
 import json
 import os
 import re
 import subprocess
-import tempfile
+from datetime import datetime
 
 SCRIPT = "./src/statusline.sh"
 
@@ -21,17 +21,10 @@ def strip_ansi(text: str) -> str:
 
 def run_script(
     stdin_data: dict,
-    ccburn_mock: dict | None = None,
     extra_env: dict | None = None,
 ) -> tuple[str, str]:
-    env = {
-        **os.environ,
-        "TZ": "UTC",
-        "STATUSLINE_CACHE_DIR": tempfile.mkdtemp(),
-    }
+    env = {**os.environ, "TZ": "UTC"}
     env.pop("GIT_BRANCH", None)  # prevent ambient env from leaking into tests
-    if ccburn_mock is not None:
-        env["CCBURN_DATA"] = json.dumps(ccburn_mock)
     if extra_env:
         env.update(extra_env)
 
@@ -48,16 +41,21 @@ def run_script(
     return strip_ansi(lines[0]), strip_ansi(lines[1])
 
 
-def make_ccburn(
-    session_util: float = 0.45,
-    week_util: float = 0.12,
-    session_resets_at: str = "2026-03-03T14:00:00Z",
-    week_resets_at: str = "2026-03-06T00:00:00Z",
+def epoch(iso: str) -> int:
+    return int(datetime.fromisoformat(iso).timestamp())
+
+
+def make_rate_limits(
+    session_pct: float | None = 45,
+    week_pct: float | None = 12,
+    session_resets_at: int | str = epoch("2026-03-03T14:00:00+00:00"),
+    week_resets_at: int | str = epoch("2026-03-06T00:00:00+00:00"),
 ) -> dict:
+    """Statusline stdin carrying Claude Code's `rate_limits` block."""
     return {
-        "limits": {
-            "session": {"utilization": session_util, "resets_at": session_resets_at},
-            "weekly": {"utilization": week_util, "resets_at": week_resets_at},
+        "rate_limits": {
+            "five_hour": {"used_percentage": session_pct, "resets_at": session_resets_at},
+            "seven_day": {"used_percentage": week_pct, "resets_at": week_resets_at},
         }
     }
 
@@ -115,6 +113,25 @@ class TestContextSection:
         _, line2 = run_script(stdin)
         assert "42%" in line2
 
+    def test_context_size_thousands(self):
+        stdin = {"context_window": {"used_percentage": 42, "context_window_size": 200000}}
+        _, line2 = run_script(stdin)
+        assert "42% [200K]" in line2
+
+    def test_context_size_whole_millions(self):
+        stdin = {"context_window": {"used_percentage": 42, "context_window_size": 1000000}}
+        _, line2 = run_script(stdin)
+        assert "42% [1M]" in line2
+
+    def test_context_size_fractional_millions(self):
+        stdin = {"context_window": {"used_percentage": 42, "context_window_size": 1500000}}
+        _, line2 = run_script(stdin)
+        assert "42% [1.5M]" in line2
+
+    def test_missing_context_omits_size(self):
+        _, line2 = run_script({})
+        assert "[" not in line2
+
     def test_missing_context_shows_dash(self):
         _, line2 = run_script({})
         assert "--%"in line2
@@ -131,46 +148,58 @@ class TestContextSection:
 
 class TestUsageSection:
     def test_usage_label_shown(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn())
+        _, line2 = run_script(make_rate_limits())
         assert "Usage" in line2
 
     def test_session_percentage(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_util=0.45))
+        _, line2 = run_script(make_rate_limits(session_pct=45))
+        assert "45%" in line2
+
+    def test_session_fractional_percentage_rounded(self):
+        _, line2 = run_script(make_rate_limits(session_pct=44.6))
         assert "45%" in line2
 
     def test_session_reset_pm(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_resets_at="2026-03-03T14:00:00Z"))
+        _, line2 = run_script(make_rate_limits(session_resets_at=epoch("2026-03-03T14:00:00+00:00")))
         assert "[2pm]" in line2
 
     def test_session_reset_am(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_resets_at="2026-03-03T09:00:00Z"))
+        _, line2 = run_script(make_rate_limits(session_resets_at=epoch("2026-03-03T09:00:00+00:00")))
         assert "[9am]" in line2
 
     def test_session_reset_noon(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_resets_at="2026-03-03T12:00:00Z"))
+        _, line2 = run_script(make_rate_limits(session_resets_at=epoch("2026-03-03T12:00:00+00:00")))
         assert "[12pm]" in line2
 
+    def test_session_reset_iso_string(self):
+        _, line2 = run_script(make_rate_limits(session_resets_at="2026-03-03T14:00:00.123456+00:00"))
+        assert "[2pm]" in line2
+
+    def test_session_reset_follows_local_timezone(self):
+        stdin = make_rate_limits(session_resets_at=epoch("2026-03-03T14:00:00+00:00"))
+        _, line2 = run_script(stdin, extra_env={"TZ": "America/New_York"})
+        assert "[9am]" in line2
+
     def test_session_clamped_at_100(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_util=1.5))
+        _, line2 = run_script(make_rate_limits(session_pct=150))
         assert "100%" in line2
 
     def test_session_clamped_at_0(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(session_util=-0.1))
-        assert "0%" in line2
+        _, line2 = run_script(make_rate_limits(session_pct=-10))
+        assert "Usage ░░░░░░░░░░ 0%" in line2
 
     def test_session_absent_with_no_data(self):
-        _, line2 = run_script({}, ccburn_mock={"limits": {}})
+        _, line2 = run_script({"rate_limits": {}})
         assert "Usage" not in line2
 
-    def test_null_session_util_omits_section(self):
-        mock = {
-            "limits": {
-                "session": {"utilization": None, "resets_at": "2026-03-03T14:00:00Z"},
-                "weekly": {"utilization": 0.1, "resets_at": "2026-03-06T00:00:00Z"},
-            }
-        }
-        _, line2 = run_script({}, ccburn_mock=mock)
+    def test_session_absent_without_rate_limits(self):
+        _, line2 = run_script({})
         assert "Usage" not in line2
+
+    def test_null_session_pct_omits_section(self):
+        _, line2 = run_script(make_rate_limits(session_pct=None))
+        assert "Usage" not in line2
+        assert "Week" in line2
 
 
 # ---------------------------------------------------------------------------
@@ -179,37 +208,31 @@ class TestUsageSection:
 
 class TestWeekSection:
     def test_week_label_shown(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn())
+        _, line2 = run_script(make_rate_limits())
         assert "Week" in line2
 
     def test_week_percentage(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(week_util=0.12))
+        _, line2 = run_script(make_rate_limits(week_pct=12))
         assert "12%" in line2
 
     def test_week_reset_date(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(week_resets_at="2026-03-06T00:00:00Z"))
+        _, line2 = run_script(make_rate_limits(week_resets_at=epoch("2026-03-06T00:00:00+00:00")))
         assert "[3/6]" in line2
 
     def test_week_reset_no_leading_zero(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(week_resets_at="2026-03-01T00:00:00Z"))
+        _, line2 = run_script(make_rate_limits(week_resets_at=epoch("2026-03-01T00:00:00+00:00")))
         assert "[3/1]" in line2
 
     def test_week_clamped_at_100(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn(week_util=2.0))
+        _, line2 = run_script(make_rate_limits(week_pct=200))
         assert "100%" in line2
 
     def test_week_absent_with_no_data(self):
-        _, line2 = run_script({}, ccburn_mock={"limits": {}})
+        _, line2 = run_script({"rate_limits": {}})
         assert "Week" not in line2
 
-    def test_null_week_util_omits_section(self):
-        mock = {
-            "limits": {
-                "session": {"utilization": 0.5, "resets_at": "2026-03-03T14:00:00Z"},
-                "weekly": {"utilization": None, "resets_at": "2026-03-06T00:00:00Z"},
-            }
-        }
-        _, line2 = run_script({}, ccburn_mock=mock)
+    def test_null_week_pct_omits_section(self):
+        _, line2 = run_script(make_rate_limits(week_pct=None))
         assert "Week" not in line2
         assert "Usage" in line2
 
@@ -219,15 +242,15 @@ class TestWeekSection:
 # ---------------------------------------------------------------------------
 
 class TestSeparators:
-    def test_separator_present_with_ccburn(self):
-        _, line2 = run_script({}, ccburn_mock=make_ccburn())
+    def test_separator_present_with_rate_limits(self):
+        _, line2 = run_script(make_rate_limits())
         assert "•" in line2
 
     def test_no_separator_with_no_data(self):
-        _, line2 = run_script({}, ccburn_mock={"limits": {}})
+        _, line2 = run_script({"rate_limits": {}})
         assert "•" not in line2
 
     def test_two_separators_all_sections(self):
         stdin = {"context_window": {"used_percentage": 50, "context_window_size": 200000}}
-        _, line2 = run_script(stdin, ccburn_mock=make_ccburn())
+        _, line2 = run_script({**stdin, **make_rate_limits()})
         assert line2.count("•") == 2

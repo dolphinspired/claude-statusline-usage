@@ -11,19 +11,20 @@ A two-line Claude Code statusline:
 - **Line 1:** active model, current folder, git branch
 - **Line 2:** context window usage · session rate-limit burn · weekly rate-limit burn
 
-The session and weekly bars require `ccburn`; without it, only the context
-line shows (this is expected, not an error).
+The session and weekly bars read the `rate_limits` data Claude Code passes to
+the statusline (Claude Code 2.1.80+, subscription plans). Until a session has
+received its first API response, only the context section shows (this is
+expected, not an error).
 
 ## Prerequisites
 
 Check these are on `PATH` before proceeding:
 
-- `bash`, `jq`, `git`, `awk`, `date` — standard on Linux; on macOS ensure `jq`
+- `bash`, `jq`, `git`, `awk` — standard on Linux; on macOS ensure `jq`
   is installed (`brew install jq`).
-- `ccburn` — installed globally, **not** in a virtualenv (see next step).
 
 ```bash
-for c in bash jq git awk date; do command -v "$c" >/dev/null || echo "MISSING: $c"; done
+for c in bash jq git awk; do command -v "$c" >/dev/null || echo "MISSING: $c"; done
 ```
 
 If any are missing, install them with the system package manager before
@@ -42,20 +43,7 @@ cd claude-statusline-usage
 The setup copies the script out of the repo, so the clone does not need to
 stay — but keep it if the user may want to update later (see Updating below).
 
-## Step 2 — Install ccburn (global)
-
-`ccburn` fetches the rate-limit data. Install it globally so `command -v
-ccburn` resolves from any directory:
-
-```bash
-command -v ccburn >/dev/null || pipx install ccburn || pip install --user ccburn
-```
-
-If neither `pipx` nor `pip --user` is available, ask the user how they prefer
-to install Python CLIs. The statusline still works without `ccburn` — it just
-omits the session/weekly bars.
-
-## Step 3 — Install the statusline
+## Step 2 — Install the statusline
 
 Run the setup script from the repo root. It copies the script into
 `~/.claude/`, and registers (or offers to update) `statusLine` in
@@ -68,7 +56,7 @@ bash src/setup.sh "$PWD/src/statusline.sh" "$HOME/.claude/statusline.sh"
 If a statusline is already configured with a different command, the script
 prompts before changing it.
 
-## Step 4 — Verify
+## Step 3 — Verify
 
 1. Render the statusline directly. You should see a formatted line, not an
    error:
@@ -97,7 +85,7 @@ prompts before changing it.
 
 ## Updating
 
-The script is a **copy**, so pull the repo and re-run Step 3 to get a newer
+The script is a **copy**, so pull the repo and re-run Step 2 to get a newer
 version:
 
 ```bash
@@ -107,19 +95,18 @@ bash src/setup.sh "$PWD/src/statusline.sh" "$HOME/.claude/statusline.sh"
 
 ## Configuration (optional)
 
-These environment variables tune behavior; defaults are fine for most users.
+This environment variable tunes behavior; the default is fine for most users.
 
-| Variable               | Default           | Description                                  |
-|------------------------|-------------------|----------------------------------------------|
-| `STATUSLINE_CACHE_DIR` | `~/.claude/cache` | Directory for the ccburn response cache file |
-| `STATUSLINE_CACHE_TTL` | `30` (seconds)    | How long to reuse a cached ccburn response   |
-| `CCBURN_DATA`          | _(unset)_         | Inject ccburn JSON directly; skips cache     |
-| `GIT_BRANCH`           | _(unset)_         | Override git branch detection                |
+| Variable     | Default   | Description                   |
+|--------------|-----------|-------------------------------|
+| `GIT_BRANCH` | _(unset)_ | Override git branch detection |
 
 ## Troubleshooting
 
-- **No statusline at all** → settings.json not wired up. Re-run Step 3 and
+- **No statusline at all** → settings.json not wired up. Re-run Step 2 and
   check `jq '.statusLine' ~/.claude/settings.json`.
-- **Only the context line, no session/weekly bars** → `ccburn` not found on
-  `PATH`, or it has no data yet. Confirm `command -v ccburn`.
-- **`jq: command not found`** during setup → install `jq`, then re-run Step 3.
+- **Only the context section, no session/weekly bars** → the session has not
+  received an API response yet (send a message), Claude Code is older than
+  2.1.80 (`claude --version`), or the account is on API billing rather than a
+  subscription plan, which has no rate limits to show.
+- **`jq: command not found`** during setup → install `jq`, then re-run Step 2.

@@ -6,20 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Purpose
 
-Tooling repo for a Claude Code statusline that displays subscription usage metrics inline in the terminal. Shows context window usage, session rate-limit burn, and weekly rate-limit burn.
+Tooling repo for a Claude Code statusline that displays subscription usage metrics inline in the terminal. Shows context window usage and size, session rate-limit burn, and weekly rate-limit burn.
 
 ## Environment
 
 Python venv at `.venv/` for dev tooling (pytest, Pillow). Activate with `source .venv/bin/activate` or prefix commands with `.venv/bin/`.
 
-`ccburn` is expected to be installed globally (e.g. `pipx install ccburn`), not in the venv.
-
 ```bash
 # Install dev dependencies
 pip install -r requirements.txt
-
-# Run ccburn (primary tool for usage data)
-ccburn --json --once   # structured output for scripting
 ```
 
 Test the statusline script manually:
@@ -30,45 +25,36 @@ echo '{}' | bash src/statusline.sh
 
 ## Architecture
 
-### Data sources
+### Data source
 
-Two separate data streams feed the statusline:
+Everything comes from the statusline JSON Claude Code writes to stdin of `src/statusline.sh` at render time. No network calls, no cache, no external tools beyond `jq`/`awk`/`git`.
 
-1. **Statusline JSON** (stdin to `src/statusline.sh`) — provided by Claude Code at render time. Contains model name, cwd, and context window stats (`used_percentage`, `context_window_size`).
-
-2. **ccburn** — `ccburn --json --once` fetches rate-limit utilization (session, weekly) from the Claude API. The script caches the output to avoid calling on every render. See `context/ccburn.md` for full reference.
-
-### ccburn JSON shape
+Fields read:
 
 ```json
 {
-  "limits": {
-    "session": { "utilization": 0.42, "resets_at": "<ISO timestamp>" },
-    "weekly":  { "utilization": 0.17, "resets_at": "<ISO timestamp>" }
+  "model": { "display_name": "Opus 5.5", "id": "..." },
+  "workspace": { "current_dir": "/path" },
+  "context_window": { "used_percentage": 8, "context_window_size": 1000000 },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 1,  "resets_at": 1796589600 },
+    "seven_day": { "used_percentage": 88, "resets_at": 1796659200 }
   }
 }
 ```
 
-`utilization` is a 0–1 float. `resets_at` is an ISO timestamp.
-
-### Caching
-
-ccburn output is cached to `$STATUSLINE_CACHE_DIR/ccburn.json` (default: `~/.claude/cache/ccburn.json`) with a TTL controlled by `STATUSLINE_CACHE_TTL` (default: 30 seconds).
-
-Set `CCBURN_DATA` in the environment to inject raw ccburn JSON directly — binary discovery and cache are skipped entirely. Used by tests and for manual overrides.
-
-### ccburn binary discovery
-
-`command -v ccburn` (PATH only — no venv fallback)
+- `used_percentage` is 0–100 (may be fractional; rounded and clamped).
+- `resets_at` is epoch seconds; ISO-8601 strings are also accepted.
+- `rate_limits` needs Claude Code 2.1.80+ and is absent until the session's first API response; its sections are omitted while missing.
 
 ### Statusline output
 
 Two lines:
 
 - **Line 1:** `[Model] 📁 folder (branch)`
-- **Line 2:** `Context [cyan_bar] N%` · `Session [magenta_bar] N% [reset_time]` · `Week [green_bar] N% [reset_date]`
+- **Line 2:** `Context [cyan_bar] N% [size]` · `Usage [magenta_bar] N% [reset_time]` · `Week [green_bar] N% [reset_date]`
 
-Session and Week sections only appear when ccburn data is available.
+Usage and Week sections only appear when `rate_limits` is present. Context size renders as a muted `[200K]` / `[1M]` tag after the percentage.
 
 ## Regenerating the README screenshot
 
@@ -77,9 +63,3 @@ Session and Week sections only appear when ccburn data is available.
 ```
 
 Update the sample model name or utilization values inside the script as needed.
-
-## Context files
-
-- `context/ccburn.md` — ccburn tool reference (commands, flags, JSON output format).
-- `context/usage-command-decompiled.md` — reconstructed TypeScript source of Claude Code's internal `/usage` tab; reference for the underlying API shape.
-- `context/ccburn-sample-output.json` — sample `ccburn --json` output.

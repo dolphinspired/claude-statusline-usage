@@ -14,10 +14,9 @@ install:
 	pip install -r requirements.txt
 
 setup: install
-	@command -v ccburn >/dev/null 2>&1 || echo "Warning: ccburn not found on PATH. Install it with: pipx install ccburn"
 	bash src/setup.sh "$(STATUSLINE_SRC)" "$(STATUSLINE_DEST)"
 
-# Test printing out the statusline with live ccburn data, but no context.
+# Print the statusline with empty input (no context or rate-limit data).
 print:
 	@echo '{}' | bash src/statusline.sh
 

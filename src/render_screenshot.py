@@ -5,7 +5,7 @@ Run from the repo root: .venv/bin/python3 src/render_screenshot.py
 """
 
 from PIL import Image, ImageDraw, ImageFont
-import re, subprocess, os
+import json, os, re, subprocess
 
 BG = "#1e1e2e"
 COLORS = {
@@ -93,11 +93,20 @@ def draw_text(img, draw, x, y, text, color, is_bold):
 
 def main():
     env = os.environ.copy()
-    env["CCBURN_DATA"] = '{"limits":{"session":{"utilization":0.42,"resets_at":"2026-03-09T14:00:00Z"},"weekly":{"utilization":0.17,"resets_at":"2026-03-13T00:00:00Z"}}}'
     env["GIT_BRANCH"] = "main"
+    env["TZ"] = "UTC"  # reset times render identically regardless of host timezone
+    sample = {
+        "model": {"display_name": "claude-sonnet-4-6"},
+        "context_window": {"used_percentage": 28, "context_window_size": 200000},
+        "rate_limits": {
+            "five_hour": {"used_percentage": 42, "resets_at": 1773064800},
+            "seven_day": {"used_percentage": 17, "resets_at": 1773360000},
+        },
+        "cwd": "/home/developers/Repos/claude-statusline-usage",
+    }
     result = subprocess.run(
         ["bash", "src/statusline.sh"],
-        input='{"model":{"display_name":"claude-sonnet-4-6"},"context_window":{"used_percentage":28,"context_window_size":200000},"cwd":"/home/developers/Repos/claude-statusline-usage"}',
+        input=json.dumps(sample),
         capture_output=True, text=True, env=env, cwd=".",
     )
     lines = result.stdout.rstrip("\n").split("\n")
